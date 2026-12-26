@@ -17,6 +17,11 @@ enum class Backend {
     cuda ///< cuFFT and CUDA kernels on the GPU.
 };
 
+/// @brief Exercise CUDA Fourier reconstruction and subtomogram averaging on tiny in-memory inputs.
+/// @return True on success, false for a CPU-only build or absent CUDA device.
+/// @throws std::runtime_error If CUDA initialization or either operation fails.
+bool cuda_available();
+
 /// Row-major 4×4 homogeneous transform acting on centered column vectors.
 /// Its rotation must be right-handed and orthonormal. The last column gives the
 /// observed displacement in pixels. Translation along detector z has no effect.
