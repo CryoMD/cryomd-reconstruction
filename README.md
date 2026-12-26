@@ -126,3 +126,27 @@ its default CPU settings. These are end-to-end times including MRC export.
 Whole-volume Pearson correlation between the 128³ maps was 0.821. The programs
 use different gridding kernels; the independent phantom test measures accuracy
 against known density.
+
+## Averaging posed subtomograms
+
+Use `<cryomd/subtomogram.hpp>` for an equal-contribution mean of cubic 3D volumes.
+For direct poses, each reference voxel at centered coordinates `x` samples the
+observed volume at `referenceToParticle * x + shiftVoxels`. Positive Z shift
+therefore corrects an observed displacement toward higher section indices.
+All three translations are measured in voxels. Input volumes must share their
+sampling interval and dimensions.
+
+```cpp
+std::array<cryomd::Subtomogram, 2> particles{{
+    {"first.mrc", Eigen::Matrix3d::Identity(), Eigen::Vector3d::Zero()},
+    {"second.vol", Eigen::Matrix3d::Identity(), Eigen::Vector3d(0, 0, 2)}
+}};
+auto mean = cryomd::average_subtomograms(particles, cryomd::Backend::cuda, 1.25);
+cryomd::write_mrc("mean.mrc", mean);
+```
+
+For Xmipp metadata use
+`average_subtomograms(path, backend, cryomd::TransformDirection::inverse, pixelSizeAngstrom)`.
+Use `forward` to reproduce mdspace's `inverseTransform=false` and `inverse` for
+`inverseTransform=true`. The latter negates XYZ shifts and applies the inverse
+geometry command. Both overloads accept an optional final zero-based subset.

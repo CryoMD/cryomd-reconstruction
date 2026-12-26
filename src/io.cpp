@@ -2,6 +2,7 @@
  * @brief Selected-particle input from Xmipp STAR tables and real-valued MRC stacks, and MRC export.
  */
 #include "internal.hpp"
+#include "io_internal.hpp"
 #include <cryomd/projection.hpp>
 
 #include <algorithm>
@@ -18,6 +19,10 @@
 #include <string>
 
 namespace cryomd {
+using detail::io::Stack;
+using detail::io::Particle;
+using detail::io::check_selection;
+using detail::io::validate_matrix;
 namespace {
 /// Filesystem path used for metadata, stack and volume files.
 using Path = std::filesystem::path;
@@ -49,30 +54,21 @@ void encode(Header& header, std::size_t offset, T value) {
     std::memcpy(header.data() + offset, &value, sizeof(value));
 }
 
-/// Layout and file bounds used to locate and validate individual MRC sections.
-struct Stack {
-    std::size_t side;            ///< Square image width and height in pixels.
-    std::size_t count;           ///< Number of sections declared in the main header.
-    std::size_t bytes_per_pixel; ///< Width of an encoded real-space sample.
-    int mode;                    ///< MRC pixel mode from the header.
-    std::uintmax_t start;        ///< Byte offset of section zero after both headers.
-    std::uintmax_t length;       ///< Actual file length in bytes.
-    bool swap;                   ///< Whether multi-byte samples require byte swapping.
-
-    /// @return Number of bytes occupied by one uncompressed image section.
-    std::uintmax_t plane_bytes() const { return side * side * bytes_per_pixel; }
-};
-
-/** @brief Read the main MRC header and validate the supported pixel layout.
+/** @brief Read the fixed 1024-byte prefix of an MRC or SPIDER file.
  * @param path MRC or MRCS file containing square sections in X/Y/Z axis order.
- * @return Section dimensions, format, byte order, data offset and file length.
- * @throws std::runtime_error If the header is unreadable or has unsupported dimensions, mode or axes.
+ * @return Unmodified header bytes.
+ * @throws std::runtime_error If the header is unreadable.
  */
-Stack inspect(const Path& path) {
+Header read_header(const Path& path) {
     Header h;
     std::ifstream in(path, std::ios::binary);
     if (!in.read(h.data(), h.size()))
-        throw std::runtime_error("Cannot read MRC header: " + path.string());
+        throw std::runtime_error("Cannot read volume header: " + path.string());
+    return h;
+}
+
+/// Decode a real-valued MRC stack header and inspect the physical file length.
+Stack inspect_mrc(const Path& path, const Header& h) {
     bool big = h[212] == 0x11 && h[213] == 0x11;
     bool swap = big != (std::endian::native == std::endian::big);
     auto field = [&](int offset) { return decode<std::int32_t>(&h[offset], swap); };
@@ -89,13 +85,7 @@ Stack inspect(const Path& path) {
             1024u + static_cast<std::uintmax_t>(ext), std::filesystem::file_size(path), swap};
 }
 
-/// One selected image and its geometry, shared by all input methods.
-struct Particle {
-    Path path;               ///< Resolved path to the MRC image or stack.
-    std::size_t section;     ///< Zero-based section index in this file.
-    Isometry matrix;         ///< World-to-detector transform on centered coordinates.
-    bool standalone = false; ///< An unindexed XMD reference requires a single-section file.
-};
+} // namespace
 
 /** @brief Validate a subset against the number of source particles.
  * @param indices Optional indices in caller order. Repetitions are permitted.
@@ -103,7 +93,7 @@ struct Particle {
  * @throws std::invalid_argument If the source or the requested subset is empty.
  * @throws std::out_of_range If an index is outside the source.
  */
-void check_selection(Subset indices, std::size_t count) {
+void detail::io::check_selection(Subset indices, std::size_t count) {
     if (count == 0 || (indices && indices->empty()))
         throw std::invalid_argument("At least one particle is required");
     if (indices && std::any_of(indices->begin(), indices->end(),
@@ -111,6 +101,7 @@ void check_selection(Subset indices, std::size_t count) {
         throw std::out_of_range("Particle index out of range");
 }
 
+namespace {
 /** @brief Check that one selected section exists and fits in the file.
  * @param stack Layout of the file referenced by the particle.
  * @param p Selected particle, including its zero-based section number.
@@ -176,11 +167,13 @@ void read_plane(std::ifstream& in, const Stack& stack, std::size_t section, floa
     if (!in) throw std::runtime_error("Cannot read selected MRC image");
 }
 
+} // namespace
+
 /** @brief Check the homogeneous row, orthonormal rotation and handedness.
  * @param m Finite row-major world-to-detector isometry.
  * @throws std::invalid_argument If the transform fails a rigidity or finiteness check.
  */
-void validate_matrix(const Isometry& m) {
+void detail::io::validate_matrix(const Isometry& m) {
     constexpr double eps = 1e-5;
     if (!std::all_of(m.begin(), m.end(), [](double v) { return std::isfinite(v); }) ||
         std::abs(m[12]) > eps || std::abs(m[13]) > eps || std::abs(m[14]) > eps ||
@@ -199,6 +192,7 @@ void validate_matrix(const Isometry& m) {
     if (det < 0) throw std::invalid_argument("Rotation must be right-handed");
 }
 
+namespace {
 /** @brief Extract the detector basis and reduce translations modulo the padded FFT period.
  * @param m Validated world-to-detector isometry, with translations in pixels.
  * @param n Unpadded image side length. The Fourier phase has period 2n in detector pixels.
@@ -225,7 +219,7 @@ Volume run(Backend backend, const std::vector<Particle>& particles, std::map<Pat
     std::size_t n = 0;
     for (const auto& p : particles) {
         auto it = stacks.find(p.path);
-        if (it == stacks.end()) it = stacks.emplace(p.path, inspect(p.path)).first;
+        if (it == stacks.end()) it = stacks.emplace(p.path, inspect_mrc(p.path, read_header(p.path))).first;
         if (n == 0) n = it->second.side;
         validate_plane(it->second, p, n);
         validate_matrix(p.matrix);
@@ -283,11 +277,12 @@ double number(const std::string& s) {
  * @param parent Metadata directory for resolving relative image paths.
  * @param cols Mapping from STAR column label to zero-based column index.
  * @param row Field values from one selected particle row.
+ * @param volume_geometry Include the Z alignment shift for volume sampling.
  * @return Image path, zero-based section and world-to-detector transform. Its in-plane displacement
  *         is the negative of the Xmipp alignment shift.
  */
 Particle particle_from_row(const Path& parent, const std::map<std::string, std::size_t>& cols,
-                           const std::vector<std::string>& row) {
+                           const std::vector<std::string>& row, bool volume_geometry) {
     auto field = [&](const char* name, double fallback = 0.) {
         auto it = cols.find(name);
         return it == cols.end() ? fallback : number(row[it->second]);
@@ -302,7 +297,7 @@ Particle particle_from_row(const Path& parent, const std::map<std::string, std::
     double cg = std::cos(g), sg = std::sin(g);
     Isometry m = {cg*cb*ca-sg*sa, cg*cb*sa+sg*ca, -cg*sb, -field("_shiftX"),
                  -sg*cb*ca-cg*sa,-sg*cb*sa+cg*ca,  sg*sb, -field("_shiftY"),
-                  sb*ca, sb*sa, cb, 0,
+                  sb*ca, sb*sa, cb, volume_geometry ? -field("_shiftZ") : 0,
                   0, 0, 0, 1};
     const auto& ref = row[cols.at("_image")];
     const auto at = ref.find('@');
@@ -318,6 +313,45 @@ Particle particle_from_row(const Path& parent, const std::map<std::string, std::
     return {parent / path, section, m, at == std::string::npos};
 }
 } // namespace
+
+Stack detail::io::inspect_volume(const std::filesystem::path& path) {
+    const auto h = read_header(path);
+    const bool native_spider = decode<float>(&h[16], false) == 3.f;
+    const bool swapped_spider = decode<float>(&h[16], true) == 3.f;
+    Stack layout{};
+    if (std::memcmp(&h[208], "MAP ", 4) == 0 || (!native_spider && !swapped_spider)) {
+        layout = inspect_mrc(path, h);
+    } else {
+        // SPIDER numbers its 32-bit floating-point header words from one.
+        auto word = [&](int i) { return static_cast<double>(decode<float>(&h[4*(i-1)], swapped_spider)); };
+        const double n = word(12), header_bytes = word(22);
+        if (!(n >= 1 && n <= std::numeric_limits<std::int32_t>::max() && std::floor(n) == n) ||
+            word(1) != n || word(2) != n || word(24) != 0 || word(23) != 4*n ||
+            !(header_bytes >= 1024 && header_bytes <= std::numeric_limits<std::int32_t>::max()) ||
+            word(13) != std::floor(word(13)) || header_bytes != word(13)*word(23))
+            throw std::invalid_argument("Invalid standalone cubic SPIDER volume: " + path.string());
+        auto side = static_cast<std::size_t>(n);
+        layout = {side, side, 4, 2, static_cast<std::uintmax_t>(header_bytes),
+                  std::filesystem::file_size(path), swapped_spider};
+    }
+    if (layout.side != layout.count) throw std::invalid_argument("Expected a cubic volume: " + path.string());
+    if (layout.start > layout.length || (layout.length-layout.start)/layout.plane_bytes() < layout.side)
+        throw std::runtime_error("Truncated volume: " + path.string());
+    return layout;
+}
+
+void detail::io::read_volume(const std::filesystem::path& path, const Stack& layout, float* dst) {
+    std::ifstream in(path, std::ios::binary);
+    if (layout.mode == 2 && !layout.swap) {
+        in.seekg(static_cast<std::streamoff>(layout.start));
+        if (!in.read(reinterpret_cast<char*>(dst), layout.count * layout.plane_bytes()))
+            throw std::runtime_error("Cannot read volume: " + path.string());
+    } else {
+        std::vector<char> buffer;
+        for (std::size_t z = 0; z < layout.count; ++z)
+            read_plane(in, layout, z, dst + z*layout.side*layout.side, buffer);
+    }
+}
 
 Volume reconstruct(std::span<const Projection> particles,
                    std::span<const std::filesystem::path> stacks,
@@ -345,7 +379,7 @@ Volume reconstruct(std::span<const Projection> particles,
 }
 
 Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry> poses, Backend backend, Subset indices) {
-    const auto info = inspect(stack);
+    const auto info = inspect_mrc(stack, read_header(stack));
     if (info.count != poses.size()) throw std::invalid_argument("Pose count differs from MRC section count");
     check_selection(indices, poses.size());
     std::vector<Particle> particles;
@@ -358,7 +392,7 @@ Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry>
     return run(backend, particles, {{stack, info}});
 }
 
-Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices) {
+std::vector<Particle> detail::io::read_xmd(const std::filesystem::path& metadata, Subset indices, bool volume_geometry) {
     std::ifstream input(metadata);
     if (!input) throw std::runtime_error("Cannot open XMD file: " + metadata.string());
     // Map each requested row to its destination(s), preserving order and duplicates.
@@ -391,7 +425,7 @@ Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subse
             for (std::size_t i = 1; i < row.size(); ++i)
                 if (!token(input, row[i])) throw std::invalid_argument("Incomplete XMD row");
             if (!indices || (next < selected.size() && selected[next].first == count)) {
-                auto p = particle_from_row(metadata.parent_path(), cols, row);
+                auto p = particle_from_row(metadata.parent_path(), cols, row, volume_geometry);
                 if (!indices) particles.push_back(std::move(p));
                 else while (next < selected.size() && selected[next].first == count)
                     particles[selected[next++].second] = p;
@@ -400,9 +434,13 @@ Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subse
             more = token(input, word);
         }
         check_selection(indices, count);
-        return run(backend, particles);
+        return particles;
     }
     throw std::invalid_argument("No XMD particle loop with _image column");
+}
+
+Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices) {
+    return run(backend, detail::io::read_xmd(metadata, indices, false));
 }
 
 void write_mrc(const std::filesystem::path& path, const Volume& volume) {
