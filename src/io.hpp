@@ -1,10 +1,14 @@
 /// @file
 /// @brief Shared volume, image-reference and Xmipp metadata input routines.
+
 #pragma once
+
 #include <cryomd/reconstruction.hpp>
 #include <cstdint>
 
+/// Internal readers for selected particles and standalone volumes.
 namespace cryomd::detail::io {
+
 /// Layout and file bounds used to locate and validate individual image sections.
 struct Stack {
     std::size_t side;            ///< Square image width and height in pixels.
@@ -29,13 +33,35 @@ struct Particle {
 
 
 /// Validate a nonempty selection of zero-based indices against its source count.
+/// @param indices Optional indices in processing order.
+/// @param count Source particle count.
+/// @throws std::invalid_argument For an empty source or selection.
+/// @throws std::out_of_range For an index outside the source.
 void check_selection(Subset indices, std::size_t count);
+
 /// Check finiteness, the homogeneous last row and a right-handed orthonormal rotation.
+/// @param m Row-major homogeneous transform acting on column vectors.
+/// @throws std::invalid_argument For nonfinite values or a non-rigid transform.
 void validate_matrix(const Isometry& m);
+
 /// Parse selected STAR rows, preserving order and duplicates. Read shiftZ for 3D geometry.
+/// @param metadata Path to the Xmipp metadata file.
+/// @param indices Optional zero-based row indices.
+/// @param volume_geometry Include the Z shift when building volume transforms.
+/// @return Selected records with image paths resolved relative to the metadata file.
 std::vector<Particle> read_xmd(const std::filesystem::path& metadata, Subset indices, bool volume_geometry);
+
 /// Inspect a cubic, standalone MRC or real-space SPIDER volume and verify its data bounds.
+/// @param path Input file containing one cube.
+/// @return Validated storage layout for read_volume().
+/// @throws std::runtime_error If the file cannot be read or is truncated.
 Stack inspect_volume(const std::filesystem::path& path);
+
 /// Read one previously inspected cube in x-fastest order into side³ floats.
+/// @param path Inspected volume file.
+/// @param layout Layout obtained from inspect_volume() for this file.
+/// @param[out] dst Caller-owned buffer for side³ float samples.
+/// @throws std::runtime_error If a selected section cannot be read.
 void read_volume(const std::filesystem::path& path, const Stack& layout, float* dst);
+
 }

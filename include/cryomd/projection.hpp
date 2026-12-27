@@ -1,11 +1,13 @@
 /// @file
 /// @brief Eigen-based interface for combining particle images from multiple stacks.
+
 #pragma once
 
 #include <cryomd/reconstruction.hpp>
 #include <Eigen/Core>
 
 namespace cryomd {
+
 /// One image and its pose in a common world coordinate frame.
 struct Projection {
     std::size_t stackIndex;        ///< Zero-based index into the supplied paths.
@@ -26,4 +28,13 @@ struct Projection {
 Volume reconstruct(std::span<const Projection> particles,
                    std::span<const std::filesystem::path> stacks,
                    double pixelSizeAngstrom, Backend backend);
+
+/// @copydoc reconstruct(std::span<const Projection>, std::span<const std::filesystem::path>, double, Backend)
+/// @param threadsPerBlock Threads per block for configurable CUDA kernels.
+///   Zero selects the default (256). Positive values must fit the active device's
+///   block size limit. The CPU backend requires zero.
+Volume reconstruct(std::span<const Projection> particles,
+                   std::span<const std::filesystem::path> stacks,
+                   double pixelSizeAngstrom, Backend backend, int threadsPerBlock);
+
 }

@@ -105,8 +105,8 @@ Centered, zero-padded images are transformed in batches. The library deposits Fo
 
 With Doxygen installed, configure the project and run `cmake --build build --target docs`.
 Open `build/docs/html/index.html` for the public API, implementation, CLI, and test descriptions.
-The CUDA kernels and cuFFT launch sequence are in `src/reconstruction.cu`. The FFTW path
-is in `src/cpu.cpp`, with backend selection in `src/dispatch.cpp`.
+The CUDA kernels and cuFFT launch sequence are in `src/reconstruct_cuda.cu`. The FFTW path
+is in `src/reconstruct_cpu.cpp`, with backend selection in `src/dispatch.cpp`.
 
 ## Reproducing the CPU comparison
 
@@ -147,6 +147,26 @@ cryomd::write_mrc("mean.mrc", mean);
 
 For Xmipp metadata use
 `average_subtomograms(path, backend, cryomd::TransformDirection::inverse, pixelSizeAngstrom)`.
-Use `forward` to reproduce mdspace's `inverseTransform=false` and `inverse` for
-`inverseTransform=true`. The latter negates XYZ shifts and applies the inverse
-geometry command. Both overloads accept an optional final zero-based subset.
+Let `R` be the rotation from the Xmipp Euler angles and `s = (shiftX, shiftY, shiftZ)`
+the stored shift in voxels. For a centered output coordinate `x`, `forward`
+samples the input at `R x + s`, and `inverse` samples it at `R x − s`.
+With identity rotation and a stored Z shift of +2, the two modes sample at
+`z + 2` and `z − 2`, respectively. Shifts are in voxels; convert physical offsets
+to voxels before supplying them. Both overloads accept an optional final
+zero-based subset.
+
+## CUDA threads per block
+
+Pass the block size as the last argument to tune CryoMD's CUDA kernels for one
+call. Where the overload accepts a subset, pass an empty optional (`{}`) to
+use every particle.
+
+```cpp
+auto volume = cryomd::reconstruct("particles.xmd", cryomd::Backend::cuda, {}, 128);
+auto mean = cryomd::average_subtomograms(particles, cryomd::Backend::cuda, 1.25, {}, 64);
+```
+
+Omitting the block size or passing zero uses 256 threads for reconstruction
+and 128 for subtomogram averaging. A positive override applies to all CryoMD
+kernels in that call. cuFFT controls its own launches. CPU calls accept only
+the default. Choose a multiple of 32 as a starting point for benchmarking.

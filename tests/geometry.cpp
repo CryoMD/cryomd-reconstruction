@@ -2,7 +2,7 @@
  *  @brief Host tests of image loading, pose conversion, index validation, and MRC export.
  */
 #include "fixtures.hpp"
-#include "internal.hpp"
+#include "dispatch.hpp"
 #include <iostream>
 
 namespace {
@@ -22,7 +22,8 @@ template<class F> void rejects(F&& operation, const char* message) {
 // Exercise the actual image loader and pose conversion without requiring a GPU.
 namespace cryomd::detail {
 /// Test substitute for the reconstruction backend. Reads at most two images per call.
-Volume reconstruct_selected(Backend backend, std::size_t n, std::size_t count, const LoadBatch& load) {
+Volume reconstruct_selected(int threadsPerBlock, Backend backend, std::size_t n, std::size_t count, const LoadBatch& load) {
+    fixture::check(threadsPerBlock == 0, "expected default threadsPerBlock");
     fixture::check(backend == Backend::cpu, "requested CPU backend was not forwarded");
     captured.resize(count*n*n);
     poses.resize(count);

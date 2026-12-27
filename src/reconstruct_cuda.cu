@@ -1,6 +1,7 @@
 /// @file
 /// @brief Batched CUDA Fourier gridding and inverse transformation with cuFFT.
-#include "internal.hpp"
+#include "reconstruct_cuda.hpp"
+#include "cuda_launch.hpp"
 #include <cuda_runtime.h>
 #include <cufft.h>
 
@@ -55,13 +56,6 @@ struct Plan {
     ~Plan() { if (handle) cufftDestroy(handle); }
 };
 
-/// @brief Threads per block for the one-dimensional grid-stride kernels.
-constexpr int threads = 256;
-/// @brief Compute a bounded launch grid for count logical work items.
-int blocks(size_t count) {
-    return static_cast<int>(std::min<size_t>(65535, (count + threads - 1) / threads));
-}
-
 /// @brief Return this thread’s first logical work index.
 __device__ size_t start() { return size_t(blockIdx.x) * blockDim.x + threadIdx.x; }
 /// @brief Return the distance between indices processed by this thread.
@@ -75,6 +69,7 @@ __global__ void prepare(const float* images, float* padded, int n, int batch, si
     for (size_t i = start(); i < total; i += stride()) {
         int x = i % m, y = (i / m) % m;
         const int b = i / (size_t(m) * m);
+        // Move index zero of the FFT to the image center; positions outside the image supply the padding.
         x = (x < n ? x : x - m) + n / 2;
         y = (y < n ? y : y - m) + n / 2;
         padded[i] = (b < batch && x >= 0 && x < n && y >= 0 && y < n)
@@ -95,6 +90,7 @@ __global__ void insert(const cufftComplex* slices, const Pose* poses, int m, siz
         if (u >= half) u -= m;
         if (v >= half) v -= m;
         if (u*u + v*v >= half*half) continue;
+        // cuFFT stores only u >= 0. For a negative u, read (-u,-v) and conjugate it.
         const bool conjugate = u < 0;
         const int y = wrap(conjugate ? -v : v, m);
         cufftComplex f = slices[(size_t(b) * m + y) * width + abs(u)];
@@ -102,10 +98,12 @@ __global__ void insert(const cufftComplex* slices, const Pose* poses, int m, siz
 
         const Pose p = poses[b];
         float s, c;
+        // Undo the observed shift with a positive phase. Whole turns do not change the coefficient.
         const double cycles = (double(u) * p.dx + double(v) * p.dy) / m;
         sincospif(float(2 * (cycles - nearbyint(cycles))), &s, &c);
         const float re = f.x * c - f.y * s;
         const float im = f.x * s + f.y * c;
+        // Rotate the detector frequency into the volume and locate the lower corner of its grid cell.
         int base[3];
         float frac[3];
         for (int d = 0; d < 3; ++d) {
@@ -125,6 +123,7 @@ __global__ void insert(const cufftComplex* slices, const Pose* poses, int m, siz
                     const float w = wyz * (x ? frac[0] : 1 - frac[0]);
                     if (w == 0) continue;
                     const size_t j = (size_t(iz) * m + iy) * width + ix;
+                    // Different slice samples can hit the same corner. Atomics preserve every contribution.
                     atomicAdd(&sums[j].x, w * re);
                     atomicAdd(&sums[j].y, w * im);
                     atomicAdd(weights + j, w);
@@ -150,6 +149,7 @@ __global__ void normalize(cufftComplex* sums, const float* weights, int m, size_
         size_t mirror = i;
         if (x == 0) {
             mirror = (size_t(wrap(-z, m)) * m + wrap(-y, m)) * width;
+            // One thread combines the two raw sums and weights, then writes both conjugate values.
             if (i > mirror) continue;
         }
         cufftComplex f = sums[i];
@@ -182,18 +182,21 @@ __global__ void crop(const float* padded, float* output, int n, size_t total) {
         const int y = int((i / n) % n) - n / 2;
         const int z = int(i / (size_t(n) * n)) - n / 2;
         const size_t j = (size_t(wrap(z, m)) * m + wrap(y, m)) * m + wrap(x, m);
+        // Undo the attenuation from trilinear gridding and the unscaled m³ inverse transform.
         const float response = sinc_squared(x,m) * sinc_squared(y,m) * sinc_squared(z,m);
         output[i] = padded[j] / ((float(m) * m * m) * response);
     }
 }
 } // namespace
 
-Volume reconstruct_gpu(std::size_t n, std::size_t particles, const LoadBatch& load) {
+Volume reconstruct_cuda(std::size_t n, std::size_t particles, const LoadBatch& load,
+                        int threadsPerBlock) {
     if (!n || !particles) throw std::invalid_argument("reconstruction requires nonempty input");
     // Batched cuFFT uses int for transform distances. Also bounds squared
     // frequency radii in kernels and all cubic size_t arithmetic on Linux x86-64.
     if (n > size_t(std::sqrt(double(INT_MAX))) / 2)
         throw std::length_error("image too large for batched cuFFT");
+    const int threads = cuda_launch::threads(threadsPerBlock, 256);
     const int m = static_cast<int>(2*n);
     const size_t plane = size_t(m) * m;
     const size_t half_plane = size_t(m) * (m / 2 + 1);
@@ -204,6 +207,7 @@ Volume reconstruct_gpu(std::size_t n, std::size_t particles, const LoadBatch& lo
         DeviceBuffer<float> weights(grid);
         check(cudaMemset(sums.data, 0, grid * sizeof(cufftComplex)), "clear Fourier volume");
         check(cudaMemset(weights.data, 0, grid * sizeof(float)), "clear sampling weights");
+        // Keep the Fourier grid resident. Limit the temporary image buffers to about 64 MiB per batch.
         const size_t bytes_per_particle = (n*n + plane) * sizeof(float) + half_plane * sizeof(cufftComplex);
         const size_t batch = std::min({particles, size_t(32),
                                       std::max<size_t>(1, (64u << 20) / bytes_per_particle)});
@@ -224,21 +228,22 @@ Volume reconstruct_gpu(std::size_t n, std::size_t particles, const LoadBatch& lo
                   "upload images");
             check(cudaMemcpy(poses.data, host_poses.data(), count*sizeof(Pose), cudaMemcpyHostToDevice),
                   "upload poses");
-            prepare<<<blocks(batch*plane), threads>>>(images.data, padded.data, n, count, batch*plane);
+            // The FFT plan always transforms a full batch; prepare zeros unused slots in the last one.
+            prepare<<<cuda_launch::blocks(batch*plane, threads), threads>>>(images.data, padded.data, n, count, batch*plane);
             check(cudaGetLastError(), "center projections");
             check(cufftExecR2C(fft.handle, padded.data, slices.data), "transform projections");
-            insert<<<blocks(count*plane), threads>>>(slices.data, poses.data, m, count*plane, sums.data, weights.data);
+            insert<<<cuda_launch::blocks(count*plane, threads), threads>>>(slices.data, poses.data, m, count*plane, sums.data, weights.data);
             check(cudaGetLastError(), "grid projections");
             first += count;
         }
-        normalize<<<blocks(grid), threads>>>(sums.data, weights.data, m, grid);
+        normalize<<<cuda_launch::blocks(grid, threads), threads>>>(sums.data, weights.data, m, grid);
         check(cudaGetLastError(), "normalize Fourier volume");
     }
     DeviceBuffer<float> real(plane*m), cropped(voxels);
     Plan inverse;
     check(cufftPlan3d(&inverse.handle, m, m, m, CUFFT_C2R), "plan inverse volume FFT");
     check(cufftExecC2R(inverse.handle, sums.data, real.data), "transform volume");
-    crop<<<blocks(voxels), threads>>>(real.data, cropped.data, n, voxels);
+    crop<<<cuda_launch::blocks(voxels, threads), threads>>>(real.data, cropped.data, n, voxels);
     check(cudaGetLastError(), "correct and crop volume");
     Volume out{n, std::vector<float>(voxels)};
     check(cudaMemcpy(out.voxels.data(), cropped.data, voxels*sizeof(float), cudaMemcpyDeviceToHost),

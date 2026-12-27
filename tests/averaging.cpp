@@ -56,24 +56,25 @@ Subtomogram particle(const fs::path& path, fixture::Angles angles, Eigen::Vector
     Eigen::Matrix3d e;
     for (int i=0; i<3; ++i) for (int j=0; j<3; ++j) e(i,j) = camera[4*i+j];
     if (direction == TransformDirection::inverse) return {path,e,-shift};
-    return {path,e.transpose(),-e.transpose()*shift};
+    return {path,e,shift};
 }
 
 /// Check full-volume parity of both public input paths, and sparse and repeated row selection.
 void verify(const fs::path& dir, Backend backend) {
     constexpr double spacing = 1.625;
     const auto metadata = dir/"particles.xmd";
+    const int threads = backend == Backend::cuda ? 64 : 0;
     for (auto direction : {TransformDirection::forward, TransformDirection::inverse}) {
         const std::string label = direction == TransformDirection::forward ? "forward" : "inverse";
         const auto expected = reference(dir/(label+".mrc"));
-        auto xmd = cryomd::average_subtomograms(metadata, backend, direction, spacing);
+        auto xmd = cryomd::average_subtomograms(metadata, backend, direction, spacing, {}, 0);
         fixture::check(xmd.pixelSizeAngstrom == spacing, "averaged map voxel size");
         compare(xmd, expected, dir.filename().string() + " " + label + " XMD");
 
         std::array particles{
             particle(dir/"first.mrc", {31,52,-17}, {0.75,-1.125,1.5}, direction),
             particle(dir/"second.vol", {-23,77,19}, {-1,0.375,-0.5}, direction)};
-        auto direct = cryomd::average_subtomograms(particles, backend, spacing);
+        auto direct = cryomd::average_subtomograms(particles, backend, spacing, {}, threads);
         compare(direct, expected, dir.filename().string() + " " + label + " matrix");
 
         std::array<std::size_t,3> rows{1,0,1};
@@ -107,6 +108,9 @@ void identity_and_errors(const fs::path& dir, Backend backend) {
     first_row[0] = 2;
     rejects([&]{ cryomd::average_subtomograms(particles, backend, 1, first_row); }, "accepted bad index");
     auto one = std::span(particles).first(1);
+    fixture::check_block_size_errors(backend, [&](int invalid) {
+        cryomd::average_subtomograms(one, backend, 1, {}, invalid);
+    });
     rejects([&]{ cryomd::average_subtomograms(one, backend, 0); }, "accepted zero pixel size");
     particles[0].referenceToParticle(2,2) = -1;
     rejects([&]{ cryomd::average_subtomograms(one, backend, 1); }, "accepted improper transform");

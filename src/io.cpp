@@ -1,8 +1,8 @@
 /** @file
  * @brief Selected-particle input from Xmipp STAR tables and real-valued MRC stacks, and MRC export.
  */
-#include "internal.hpp"
-#include "io_internal.hpp"
+#include "dispatch.hpp"
+#include "io.hpp"
 #include <cryomd/projection.hpp>
 
 #include <algorithm>
@@ -87,12 +87,6 @@ Stack inspect_mrc(const Path& path, const Header& h) {
 
 } // namespace
 
-/** @brief Validate a subset against the number of source particles.
- * @param indices Optional indices in caller order. Repetitions are permitted.
- * @param count Number of source particles before selection.
- * @throws std::invalid_argument If the source or the requested subset is empty.
- * @throws std::out_of_range If an index is outside the source.
- */
 void detail::io::check_selection(Subset indices, std::size_t count) {
     if (count == 0 || (indices && indices->empty()))
         throw std::invalid_argument("At least one particle is required");
@@ -169,10 +163,6 @@ void read_plane(std::ifstream& in, const Stack& stack, std::size_t section, floa
 
 } // namespace
 
-/** @brief Check the homogeneous row, orthonormal rotation and handedness.
- * @param m Finite row-major world-to-detector isometry.
- * @throws std::invalid_argument If the transform fails a rigidity or finiteness check.
- */
 void detail::io::validate_matrix(const Isometry& m) {
     constexpr double eps = 1e-5;
     if (!std::all_of(m.begin(), m.end(), [](double v) { return std::isfinite(v); }) ||
@@ -212,10 +202,11 @@ detail::Pose matrix_pose(const Isometry& m, std::size_t n) {
 /** @brief Validate the selected geometry and stream batches to the reconstruction backend.
  * @param particles Selected image references and poses in requested processing order.
  * @param backend Execution backend requested by the caller.
+ * @param threadsPerBlock CUDA thread block size override. Zero uses the defaults.
  * @param stacks Optional previously inspected headers, indexed by path.
  * @return Centered cubic reconstruction.
  */
-Volume run(Backend backend, const std::vector<Particle>& particles, std::map<Path, Stack> stacks = {}) {
+Volume run(int threadsPerBlock, Backend backend, const std::vector<Particle>& particles, std::map<Path, Stack> stacks = {}) {
     std::size_t n = 0;
     for (const auto& p : particles) {
         auto it = stacks.find(p.path);
@@ -227,7 +218,7 @@ Volume run(Backend backend, const std::vector<Particle>& particles, std::map<Pat
     std::ifstream in;
     Path open_path;
     std::vector<char> buffer;
-    return detail::reconstruct_selected(backend, n, particles.size(), [&](auto first, auto count, float* dst, detail::Pose* poses) {
+    return detail::reconstruct_selected(threadsPerBlock, backend, n, particles.size(), [&](auto first, auto count, float* dst, detail::Pose* poses) {
         for (std::size_t i = 0; i < count; ++i) {
             const auto& p = particles[first + i];
             if (open_path != p.path) {
@@ -356,6 +347,12 @@ void detail::io::read_volume(const std::filesystem::path& path, const Stack& lay
 Volume reconstruct(std::span<const Projection> particles,
                    std::span<const std::filesystem::path> stacks,
                    double pixelSizeAngstrom, Backend backend) {
+    return reconstruct(particles, stacks, pixelSizeAngstrom, backend, 0);
+}
+
+Volume reconstruct(std::span<const Projection> particles,
+                   std::span<const std::filesystem::path> stacks,
+                   double pixelSizeAngstrom, Backend backend, int threadsPerBlock) {
     if (particles.empty()) throw std::invalid_argument("At least one projection is required");
     if (!std::isfinite(pixelSizeAngstrom) || pixelSizeAngstrom <= 0)
         throw std::invalid_argument("Pixel size must be finite and positive");
@@ -373,12 +370,16 @@ Volume reconstruct(std::span<const Projection> particles,
         m[15] = 1;
         selected.push_back({stacks[p.stackIndex], p.sliceIndex, m});
     }
-    auto volume = run(backend, selected);
+    auto volume = run(threadsPerBlock, backend, selected);
     volume.pixelSizeAngstrom = pixelSizeAngstrom;
     return volume;
 }
 
 Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry> poses, Backend backend, Subset indices) {
+    return reconstruct(stack, poses, backend, indices, 0);
+}
+
+Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry> poses, Backend backend, Subset indices, int threadsPerBlock) {
     const auto info = inspect_mrc(stack, read_header(stack));
     if (info.count != poses.size()) throw std::invalid_argument("Pose count differs from MRC section count");
     check_selection(indices, poses.size());
@@ -389,7 +390,7 @@ Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry>
         auto i = indices ? (*indices)[j] : j;
         particles.push_back({stack, i, poses[i]});
     }
-    return run(backend, particles, {{stack, info}});
+    return run(threadsPerBlock, backend, particles, {{stack, info}});
 }
 
 std::vector<Particle> detail::io::read_xmd(const std::filesystem::path& metadata, Subset indices, bool volume_geometry) {
@@ -440,7 +441,11 @@ std::vector<Particle> detail::io::read_xmd(const std::filesystem::path& metadata
 }
 
 Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices) {
-    return run(backend, detail::io::read_xmd(metadata, indices, false));
+    return reconstruct(metadata, backend, indices, 0);
+}
+
+Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices, int threadsPerBlock) {
+    return run(threadsPerBlock, backend, detail::io::read_xmd(metadata, indices, false));
 }
 
 void write_mrc(const std::filesystem::path& path, const Volume& volume) {

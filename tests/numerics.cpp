@@ -117,8 +117,9 @@ void run(int n, const fixture::Directory& dir, cryomd::Backend backend) {
     accurate(cryomd::reconstruct(stackfile, poses, backend), n);
 
     std::array<std::size_t,5> subset{181,7,93,0,45};
-    auto selected = cryomd::reconstruct(xmd, backend, subset);
-    auto matrix_selected = cryomd::reconstruct(stackfile, poses, backend, subset);
+    const int threads = backend == cryomd::Backend::cuda ? 64 : 0;
+    auto selected = cryomd::reconstruct(xmd, backend, subset, threads);
+    auto matrix_selected = cryomd::reconstruct(stackfile, poses, backend, subset, 0);
     equivalent(selected,matrix_selected);
     std::vector<Isometry> compact_poses;
     std::vector<float> compact_images;
@@ -146,7 +147,10 @@ void run(int n, const fixture::Directory& dir, cryomd::Backend backend) {
         particles.push_back(particle);
     }
     constexpr double spacing = 1.375;
-    auto multi = cryomd::reconstruct(particles, paths, spacing, backend);
+    auto multi = cryomd::reconstruct(particles, paths, spacing, backend, threads);
+    fixture::check_block_size_errors(backend, [&](int invalid) {
+        cryomd::reconstruct(particles, paths, spacing, backend, invalid);
+    });
     fixture::check(multi.pixelSizeAngstrom == spacing, "incorrect in-memory voxel spacing");
     equivalent(selected, multi);
     const auto exported = dir.path / "physical-volume.mrc";
