@@ -91,6 +91,35 @@ Stack inspect_mrc(const Path& path, const Header& h) {
           swap};
 }
 
+/// Read a square real-space image stack. SPIDER stores a header before every image.
+Stack inspect_image_stack(const Path& path) {
+  const auto h = read_header(path);
+  const bool swap = decode<float>(&h[16], true) == 1.f;
+  if (std::memcmp(&h[208], "MAP ", 4) == 0 || (!swap && decode<float>(&h[16], false) != 1.f))
+    return inspect_mrc(path, h);
+
+  auto word = [&](int index) {
+    return static_cast<double>(decode<float>(&h[4 * (index - 1)], swap));
+  };
+  auto positive_integer = [](double x) {
+    return x >= 1 && x <= std::numeric_limits<std::int32_t>::max() && x == std::floor(x);
+  };
+  const double side = word(12), count = word(26), header = word(22);
+  if (!positive_integer(side) || word(2) != side || word(1) != 1 || word(24) <= 0 ||
+      !positive_integer(count) || !positive_integer(header) || header < 1024 ||
+      word(23) != 4 * side || !positive_integer(word(13)) || header != word(13) * word(23))
+    throw std::invalid_argument("Invalid square SPIDER image stack: " + path.string());
+  const auto header_bytes = static_cast<std::size_t>(header);
+  return {static_cast<std::size_t>(side),
+          static_cast<std::size_t>(count),
+          4,
+          2,
+          header_bytes,
+          std::filesystem::file_size(path),
+          swap,
+          header_bytes};
+}
+
 }  // namespace
 
 void detail::io::check_selection(Subset indices, std::size_t count) {
@@ -116,7 +145,8 @@ void validate_plane(const Stack& stack, const Particle& p, std::size_t n) {
                                 p.path.string());
   if (p.section >= stack.count)
     throw std::out_of_range("MRC image reference out of range: " + p.path.string());
-  if (stack.start > stack.length || (stack.length - stack.start) / stack.plane_bytes() <= p.section)
+  if (stack.start > stack.length ||
+      (stack.length - stack.start) / stack.record_bytes() <= p.section)
     throw std::runtime_error("Truncated MRC image: " + p.path.string());
 }
 
@@ -148,7 +178,8 @@ float decode_half(std::uint16_t bits) {
  */
 void read_plane(std::ifstream& in, const Stack& stack, std::size_t section, float* dst,
                 std::vector<char>& buffer) {
-  in.seekg(static_cast<std::streamoff>(stack.start + section * stack.plane_bytes()));
+  in.seekg(static_cast<std::streamoff>(stack.start + section * stack.record_bytes() +
+                                       stack.sectionHeaderBytes));
   auto pixels = stack.side * stack.side;
   if (stack.mode == 2 && !stack.swap) {
     in.read(reinterpret_cast<char*>(dst), pixels * sizeof(float));
@@ -229,8 +260,7 @@ Volume run(int threadsPerBlock, Backend backend, const std::vector<Particle>& pa
   std::size_t n = 0;
   for (const auto& p : particles) {
     auto it = stacks.find(p.path);
-    if (it == stacks.end())
-      it = stacks.emplace(p.path, inspect_mrc(p.path, read_header(p.path))).first;
+    if (it == stacks.end()) it = stacks.emplace(p.path, inspect_image_stack(p.path)).first;
     if (n == 0) n = it->second.side;
     validate_plane(it->second, p, n);
     validate_matrix(p.matrix);
@@ -426,7 +456,7 @@ Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry>
 
 Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry> poses,
                    Backend backend, Subset indices, int threadsPerBlock) {
-  const auto info = inspect_mrc(stack, read_header(stack));
+  const auto info = inspect_image_stack(stack);
   if (info.count != poses.size())
     throw std::invalid_argument("Pose count differs from MRC section count");
   check_selection(indices, poses.size());

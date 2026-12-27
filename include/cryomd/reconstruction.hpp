@@ -62,7 +62,7 @@ Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subse
                    int threadsPerBlock);
 
 /// @brief Reconstruct directly from world-to-detector matrices and an image stack.
-/// @param stack MRC/MRCS file containing square sections in X/Y/Z axis order.
+/// @param stack Square MRC/MRCS image stack or real-space float32 SPIDER (.stk) stack.
 /// @param poses One rigid transform per stack section, including unselected sections.
 ///   X and Y translations are observed displacements in pixels. Translation
 ///   along detector Z has no effect on a 2D projection.

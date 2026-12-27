@@ -18,7 +18,7 @@ struct Projection {
 
 /// @brief Reconstruct one volume from the listed images, each contributing equally.
 /// @param particles Selected slices and poses in processing order. Repetitions are permitted.
-/// @param stacks MRC/MRCS paths. Referenced slices must have matching square dimensions.
+/// @param stacks MRC/MRCS or float32 SPIDER stack paths. Referenced slices must have matching square dimensions.
 /// @param pixelSizeAngstrom Common sampling interval of the input images in angstroms.
 /// @param backend Required execution backend.
 /// @return Centered cubic map with the supplied isotropic voxel spacing.

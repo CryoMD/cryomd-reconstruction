@@ -19,6 +19,11 @@ struct Stack {
   std::uintmax_t length;        ///< Actual file length in bytes.
   bool swap;                    ///< Whether multi-byte samples require byte swapping.
 
+  std::size_t sectionHeaderBytes = 0;  ///< SPIDER header preceding each image payload.
+
+  /// @return Byte distance between consecutive image records.
+  std::size_t record_bytes() const { return sectionHeaderBytes + plane_bytes(); }
+
   /// @return Number of bytes occupied by one uncompressed image section.
   std::uintmax_t plane_bytes() const { return side * side * bytes_per_pixel; }
 };

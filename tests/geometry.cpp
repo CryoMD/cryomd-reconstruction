@@ -83,6 +83,21 @@ int main() try {
   cryomd::reconstruct(file, matrices, cryomd::Backend::cpu);
   check(captured == pixels, "all-particle selection");
 
+  // Xmipp-generated SPIDER stack: three 4x4 images containing successive values 0..47.
+  auto stk = std::filesystem::path(__FILE__).parent_path() / "data/xmipp_images.stk";
+  std::array<std::size_t, 3> slices{2, 0, 2};
+  cryomd::reconstruct(stk, std::span(matrices).first(3), cryomd::Backend::cpu, slices);
+  for (std::size_t i = 0; i < captured.size(); ++i)
+    check(captured[i] == float(16 * slices[i / 16] + i % 16), "SPIDER image payload");
+  auto stk_xmd = dir.path / "spider.xmd";
+  std::ofstream meta(stk_xmd);
+  xmd_header(meta);
+  meta << "2@" << stk.string() << " 0 0 0 0 0\n";
+  meta.close();
+  cryomd::reconstruct(stk_xmd, cryomd::Backend::cpu);
+  check(captured.size() == 16 && captured.front() == 16 && captured.back() == 31,
+        "SPIDER XMD reference");
+
   // An unselected reference must never be opened.
   std::ofstream(xmd, std::ios::app) << "1@missing.mrcs 0 0 0 0 0\n";
   cryomd::reconstruct(xmd, cryomd::Backend::cpu, selection);

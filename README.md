@@ -69,7 +69,7 @@ void from_stack() {
 
 The XMD and single-stack overloads accept a zero-based subset in the requested order. Omit it for all particles. An explicitly empty subset or an out-of-range index raises an exception. Repeated indices contribute repeatedly. The matrix count must equal the stack depth, including when a subset is supplied. Image references in XMD use one-based stack numbers, e.g. `000017@stack.mrcs`. Relative paths are resolved from the XMD directory.
 
-The reader accepts square real-space MRC/MRCS images with standard X/Y/Z axis order and supports modes 0, 1, 2, 6 and 12, extended headers and byte swapping. XMD input uses the first particle loop containing `_image`, requires all three angle columns, and defaults omitted shifts to zero. MRC export writes float32 voxels with the spacing from the returned volume. The XMD and single-stack overloads use unit spacing.
+Indexed SPIDER float32 image stacks are supported directly, including XMD references such as `000017@particles.stk`. The reader accepts square real-space MRC/MRCS images with standard X/Y/Z axis order and supports modes 0, 1, 2, 6 and 12, extended headers and byte swapping. XMD input uses the first particle loop containing `_image`, requires all three angle columns, and defaults omitted shifts to zero. MRC export writes float32 voxels with the spacing from the returned volume. The XMD and single-stack overloads use unit spacing.
 
 ### Several stacks with known poses
 
