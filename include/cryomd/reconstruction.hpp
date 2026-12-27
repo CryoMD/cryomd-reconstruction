@@ -15,8 +15,8 @@ namespace cryomd {
 
 /// Execution backend required for a reconstruction call.
 enum class Backend {
-    cpu, ///< Single-precision FFTW on the host.
-    cuda ///< cuFFT and CUDA kernels on the GPU.
+  cpu,  ///< Single-precision FFTW on the host.
+  cuda  ///< cuFFT and CUDA kernels on the GPU.
 };
 
 /// @brief Exercise CUDA Fourier reconstruction and subtomogram averaging on tiny in-memory inputs.
@@ -36,9 +36,9 @@ using Subset = std::optional<std::span<const std::size_t>>;
 
 /// An owning, cubic density map with the coordinate origin at index floor(size/2).
 struct Volume {
-    std::size_t size;          ///< Number of voxels along each axis.
-    std::vector<float> voxels; ///< Contiguous values indexed by (z*size + y)*size + x.
-    double pixelSizeAngstrom = 1.0; ///< Isotropic spacing in angstroms per voxel.
+  std::size_t size;                ///< Number of voxels along each axis.
+  std::vector<float> voxels;       ///< Contiguous values indexed by (z*size + y)*size + x.
+  double pixelSizeAngstrom = 1.0;  ///< Isotropic spacing in angstroms per voxel.
 };
 
 /// @brief Reconstruct particles from the first Xmipp STAR loop containing an image column.
@@ -58,7 +58,8 @@ Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subse
 /// @param threadsPerBlock Threads per block for configurable CUDA kernels.
 ///   Zero selects the default (256). Positive values must fit the active device's
 ///   block size limit. The CPU backend requires zero.
-Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices, int threadsPerBlock);
+Volume reconstruct(const std::filesystem::path& metadata, Backend backend, Subset indices,
+                   int threadsPerBlock);
 
 /// @brief Reconstruct directly from world-to-detector matrices and an image stack.
 /// @param stack MRC/MRCS file containing square sections in X/Y/Z axis order.
@@ -88,4 +89,4 @@ Volume reconstruct(const std::filesystem::path& stack, std::span<const Isometry>
 /// @throws std::runtime_error If writing the output fails.
 void write_mrc(const std::filesystem::path& path, const Volume& volume);
 
-}
+}  // namespace cryomd

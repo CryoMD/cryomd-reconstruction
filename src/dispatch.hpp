@@ -14,6 +14,7 @@ namespace cryomd::detail {
 /// @return Centered cubic volume after weight normalization and gridding correction.
 /// @param threadsPerBlock CUDA threads per block, or zero for the backend default.
 /// @param backend Required execution backend.
-Volume reconstruct_selected(int threadsPerBlock, Backend backend, std::size_t size, std::size_t particles, const LoadBatch& load);
+Volume reconstruct_selected(int threadsPerBlock, Backend backend, std::size_t size,
+                            std::size_t particles, const LoadBatch& load);
 
-}
+}  // namespace cryomd::detail

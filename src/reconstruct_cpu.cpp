@@ -53,8 +53,8 @@ int wrap(int k, int m) { return k < 0 ? k + m : k; }
 
 /// @brief Undo the detector displacement and distribute one rotated central
 /// slice across the packed grid.
-void insert(const std::vector<Complex>& slice, const Pose& pose, int n,
-            std::vector<Complex>& grid, std::vector<float>& weights) {
+void insert(const std::vector<Complex>& slice, const Pose& pose, int n, std::vector<Complex>& grid,
+            std::vector<float>& weights) {
   const int m = 2 * n, width = n + 1;
   for (int v = 1 - n; v < n; ++v) {
     for (int u = 1 - n; u < n; ++u) {
@@ -68,8 +68,7 @@ void insert(const std::vector<Complex>& slice, const Pose& pose, int n,
       // Undo the observed image shift with a positive Fourier phase, whole
       // cycles have no effect.
       const double cycles = (double(u) * pose.dx + double(v) * pose.dy) / m;
-      const float phase =
-          float(2 * std::numbers::pi * (cycles - std::nearbyint(cycles)));
+      const float phase = float(2 * std::numbers::pi * (cycles - std::nearbyint(cycles)));
       value *= Complex(std::cos(phase), std::sin(phase));
 
       // Rotate (u,v,0) into the volume frame. Split each coordinate into its
@@ -87,8 +86,7 @@ void insert(const std::vector<Complex>& slice, const Pose& pose, int n,
         const int iz = wrap(base[2] + z, m);
         for (int y = 0; y < 2; ++y) {
           const int iy = wrap(base[1] + y, m);
-          const float wyz =
-              (z ? frac[2] : 1 - frac[2]) * (y ? frac[1] : 1 - frac[1]);
+          const float wyz = (z ? frac[2] : 1 - frac[2]) * (y ? frac[1] : 1 - frac[1]);
           for (int x = 0; x < 2; ++x) {
             const int ix = base[0] + x;
             // The packed volume stores nonnegative x; the Nyquist face stays
@@ -110,8 +108,7 @@ void insert(const std::vector<Complex>& slice, const Pose& pose, int n,
 
 /// @brief Apply the open Nyquist sphere cutoff, combine conjugate pairs on x=0,
 /// and divide by sampling weight.
-void normalize(std::vector<Complex>& grid, const std::vector<float>& weights,
-               int n) {
+void normalize(std::vector<Complex>& grid, const std::vector<float>& weights, int n) {
   const int m = 2 * n, width = n + 1;
   for (int z = -n; z < n; ++z) {
     for (int y = -n; y < n; ++y) {
@@ -145,10 +142,8 @@ void normalize(std::vector<Complex>& grid, const std::vector<float>& weights,
 }
 }  // namespace
 
-Volume reconstruct_cpu(std::size_t size, std::size_t particles,
-                       const LoadBatch& load) {
-  if (!size || !particles)
-    throw std::invalid_argument("reconstruction requires nonempty input");
+Volume reconstruct_cpu(std::size_t size, std::size_t particles, const LoadBatch& load) {
+  if (!size || !particles) throw std::invalid_argument("reconstruction requires nonempty input");
   if (size > size_t(std::sqrt(double(INT_MAX))) / 2)
     throw std::length_error("image too large for reconstruction");
   // Pad to twice the input width. A real FFT of width m stores m/2 + 1 complex x frequencies.
@@ -160,10 +155,8 @@ Volume reconstruct_cpu(std::size_t size, std::size_t particles,
     std::vector<float> weights(grid.size()), padded(plane), image(size * size);
     std::vector<Complex> slice(half_plane);
     // Reuse one forward FFT plan and the same image buffers for every selected particle.
-    Plan fft([&] {
-      return fftwf_plan_dft_r2c_2d(m, m, padded.data(), fft_data(slice),
-                                   FFTW_ESTIMATE);
-    });
+    Plan fft(
+        [&] { return fftwf_plan_dft_r2c_2d(m, m, padded.data(), fft_data(slice), FFTW_ESTIMATE); });
     for (size_t i = 0; i < particles; ++i) {
       Pose pose;
       load(i, 1, image.data(), &pose);
@@ -172,8 +165,7 @@ Volume reconstruct_cpu(std::size_t size, std::size_t particles,
       std::fill(padded.begin(), padded.end(), 0.0f);
       for (int y = 0; y < n; ++y) {
         const size_t row = size_t(wrap(y - n / 2, m)) * m;
-        for (int x = 0; x < n; ++x)
-          padded[row + wrap(x - n / 2, m)] = image[size_t(y) * n + x];
+        for (int x = 0; x < n; ++x) padded[row + wrap(x - n / 2, m)] = image[size_t(y) * n + x];
       }
       fftwf_execute(fft.handle);
       insert(slice, pose, n, grid, weights);
@@ -184,9 +176,7 @@ Volume reconstruct_cpu(std::size_t size, std::size_t particles,
 
   // In-place C2R uses a physical row stride of 2*(m/2+1) floats.
   auto* real = reinterpret_cast<float*>(grid.data());
-  Plan inverse([&] {
-    return fftwf_plan_dft_c2r_3d(m, m, m, fft_data(grid), real, FFTW_ESTIMATE);
-  });
+  Plan inverse([&] { return fftwf_plan_dft_c2r_3d(m, m, m, fft_data(grid), real, FFTW_ESTIMATE); });
   fftwf_execute(inverse.handle);
   // Trilinear gridding attenuates density by a sinc-squared factor along each axis.
   // Tabulate it once; the crop below divides out the product of the three factors.
@@ -202,12 +192,11 @@ Volume reconstruct_cpu(std::size_t size, std::size_t particles,
   // Extract the central n³ voxels, placing the origin back at output index n/2 on each axis.
   for (int z = 0; z < n; ++z) {
     for (int y = 0; y < n; ++y) {
-      const size_t row =
-          (size_t(wrap(z - n / 2, m)) * m + wrap(y - n / 2, m)) * (m + 2);
+      const size_t row = (size_t(wrap(z - n / 2, m)) * m + wrap(y - n / 2, m)) * (m + 2);
       for (int x = 0; x < n; ++x) {
         const size_t i = (size_t(z) * n + y) * n + x;
-        out.voxels[i] = real[row + wrap(x - n / 2, m)] * scale /
-                        (response[x] * response[y] * response[z]);
+        out.voxels[i] =
+            real[row + wrap(x - n / 2, m)] * scale / (response[x] * response[y] * response[z]);
       }
     }
   }

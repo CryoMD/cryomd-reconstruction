@@ -1,0 +1,10 @@
+BasedOnStyle: Google
+IndentWidth: 2
+ColumnLimit: 100
+SortIncludes: Never
+ReflowComments: Never
+MaxEmptyLinesToKeep: 3
+KeepEmptyLines:
+  AtStartOfBlock: true
+  AtEndOfFile: true
+  AtStartOfFile: true

@@ -15,4 +15,4 @@ namespace cryomd::detail {
 /// @return Centered cubic density map.
 Volume reconstruct_cpu(std::size_t size, std::size_t particles, const LoadBatch& load);
 
-}
+}  // namespace cryomd::detail

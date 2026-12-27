@@ -19,4 +19,4 @@ namespace cryomd::detail {
 Volume reconstruct_cuda(std::size_t size, std::size_t particles, const LoadBatch& load,
                         int threadsPerBlock = 256);
 
-}
+}  // namespace cryomd::detail

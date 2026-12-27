@@ -17,7 +17,7 @@ namespace cryomd::detail {
 /// @return Centered, equally weighted mean in x-fastest storage order.
 /// @throws std::invalid_argument If either extent or count is zero.
 /// @throws std::length_error If the coefficient array size overflows.
-Volume average_cuda(std::size_t n,std::size_t count,const LoadSubtomogram& load,
-                        int threadsPerBlock = 128);
+Volume average_cuda(std::size_t n, std::size_t count, const LoadSubtomogram& load,
+                    int threadsPerBlock = 128);
 
-}
+}  // namespace cryomd::detail
